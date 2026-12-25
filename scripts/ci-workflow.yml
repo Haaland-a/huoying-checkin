@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Byte-compile
+        run: python -m compileall -q main.py runner.py checkin.py scheduler.py task_center.py proxy_pool.py db.py auth.py cards.py config_store.py notify.py sysinfo.py crypto_util.py qqlogin
+      - name: Offline regression tests
+        run: python tests/run_all.py

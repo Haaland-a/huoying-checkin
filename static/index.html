@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>火影情报社 · 签到面板</title>
+<link rel="stylesheet" href="/static/vendor/element-plus.css" />
+<link rel="stylesheet" href="/static/vendor/element-plus-dark.css" />
+<link rel="stylesheet" href="/static/theme.css?v=20261214r" />
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/vendor/vue.global.prod.js"></script>
+<script src="/static/vendor/element-plus.full.min.js"></script>
+<script src="/static/vendor/element-plus-locale-zh-cn.js"></script>
+</head>
+<body>
+<div id="app" v-cloak>
+
+  <!-- ============ 登录 ============ -->
+  <div class="login-wrap" v-if="!token">
+    <div class="login-card">
+      <div class="login-logo">火</div>
+      <h1>火影情报社 · 签到面板</h1>
+      <p class="sub">多账号自动签到 / 任务 / 奖励领取</p>
+      <el-input v-model="loginPwd" type="password" size="large" placeholder="后台密码"
+                show-password @keyup.enter="doLogin"></el-input>
+      <div style="height:12px"></div>
+      <el-button type="primary" size="large" style="width:100%" :loading="logging" @click="doLogin">登录</el-button>
+      <div class="login-tip" v-if="loginErr" style="color:var(--danger)">{{ loginErr }}</div>
+      <div class="login-tip">首次登录密码见部署时设置的 <span class="mono">ADMIN_PASSWORD</span> 环境变量</div>
+    </div>
+  </div>
+
+  <!-- ============ 主界面 ============ -->
+  <div class="shell" v-else>
+    <div class="mask" v-if="mobileNav" @click="mobileNav=false"></div>
+    <aside class="sidebar" :class="{collapsed: navCollapsed, 'mobile-open': mobileNav}">
+      <div class="sidebar-brand">
+        <div class="mark">火</div>
+        <div class="name">火影签到</div>
+      </div>
+      <nav class="nav">
+        <div v-for="it in navs" :key="it.key" class="nav-item"
+             :class="{active: page===it.key}" @click="go(it.key)">
+          <span class="ico">{{ it.ico }}</span><span class="label">{{ it.label }}</span>
+          <span v-if="it.badge" class="badge bad" style="margin-left:auto">{{ it.badge }}</span>
+        </div>
+      </nav>
+      <div class="nav-foot">
+        <el-button text size="small" style="width:100%" @click="navCollapsed=!navCollapsed">
+          {{ navCollapsed ? '»' : '« 收起' }}
+        </el-button>
+      </div>
+    </aside>
+
+    <div class="mask" v-if="mobileNav" @click="mobileNav=false"></div>
+
+    <div class="main">
+      <header class="topbar">
+        <el-button text @click="mobileNav=true" class="only-mobile">☰</el-button>
+        <h2>{{ currentTitle }}</h2>
+        <div class="spacer"></div>
+        <div class="meta">
+          <span v-if="dash.next_runs && dash.next_runs.length">
+            下次 <span class="countdown">{{ nextRunText }}</span>
+          </span>
+          <span class="muted">v{{ sys.app ? sys.app.version : '—' }}</span>
+        </div>
+        <el-button text @click="toggleTheme" :title="theme==='dark'?'切到浅色':'切到深色'">{{ theme==='dark'?'☀':'☾' }}</el-button>
+        <el-button text @click="refreshAll" :loading="busy">⟳</el-button>
+        <el-button text @click="doLogout">退出</el-button>
+      </header>
+
+      <div class="page">
+
+        <!-- ================= 仪表盘 ================= -->
+        <template v-if="page==='dashboard'">
+          <div class="grid g-4">
+            <div class="card kpi brand">
+              <span class="spark">◈</span>
+              <div class="label">账号总数</div>
+              <div class="value">{{ dash.account_count || 0 }}</div>
+              <div class="foot">启用 {{ dash.enabled_count || 0 }} 个</div>
+            </div>
+            <div class="card kpi ok">
+              <span class="spark">✓</span>
+              <div class="label">今日签到成功</div>
+              <div class="value">{{ dash.today_success || 0 }}</div>
+              <div class="foot">完成率 {{ todayRate }}%</div>
+            </div>
+            <div class="card kpi bad">
+              <span class="spark">!</span>
+              <div class="label">今日异常</div>
+              <div class="value">{{ dash.today_failed || 0 }}</div>
+              <div class="foot">登录失效 {{ (dash.login_invalid||[]).length }} 个 · 待扫码 {{ (dash.rescan_required||[]).length }} 个</div>
+            </div>
+            <div class="card kpi warn">
+              <span class="spark">✦</span>
+              <div class="label">今日奖励</div>
+              <div class="value">{{ dash.rewards_today || 0 }}</div>
+              <div class="foot">来自奖励台账</div>
+            </div>
+          </div>
+
+          <div class="grid g-2-1">
+            <div class="card">
+              <div class="card-hd">
+                <h3>近 30 天签到趋势</h3>
+                <span class="sub">按日成功 / 失败账号数</span>
+                <div class="spacer"></div>
+                <el-button size="small" text @click="loadDash">刷新</el-button>
+              </div>
+              <div class="card-bd">
+                <div ref="trendEl" style="width:100%;height:238px"></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-hd"><h3>今日进度</h3></div>
+              <div class="card-bd">
+                <el-progress type="dashboard" :percentage="todayRate" :width="132"
+                             :stroke-width="10" :color="rateColor">
+                  <template #default>
+                    <div style="font-size:22px;font-weight:700">{{ signedToday }}/{{ dash.enabled_count || 0 }}</div>
+                    <div class="small muted">已签到</div>
+                  </template>
+                </el-progress>
+                <div class="divider"></div>
+                <table class="kv">
+                  <tr><td>调度状态</td><td>{{ scheduleText }}</td></tr>
+                  <tr><td>下次执行</td><td>{{ dash.next_runs && dash.next_runs[0] ? dash.next_runs[0].next_run : '—' }}</td></tr>
+                  <tr><td>全账号扫描</td><td>{{ dash.scan && dash.scan.at ? dash.scan.at : '未扫描' }}</td></tr>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid g-2">
+            <div class="card">
+              <div class="card-hd"><h3>30 天热力图</h3><span class="sub">颜色越深当天成功越多，红=有失败</span></div>
+              <div class="card-bd">
+                <div class="heat">
+                  <div v-for="d in dash.heatmap" :key="d.date" class="heat-cell"
+                       :class="heatClass(d)" :title="d.date + ' 成功 ' + (d.success||0) + ' / 失败 ' + (d.fail||0)"></div>
+                </div>
+                <div class="heat-legend">
+                  <span>少</span><i class="heat-cell" style="width:11px;height:11px"></i>
+                  <i class="heat-cell l1" style="width:11px;height:11px"></i>
+                  <i class="heat-cell l2" style="width:11px;height:11px"></i>
+                  <i class="heat-cell l3" style="width:11px;height:11px"></i>
+                  <i class="heat-cell l4" style="width:11px;height:11px"></i><span>多</span>
+                  <i class="heat-cell fail" style="width:11px;height:11px;margin-left:8px"></i><span>有失败</span>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-hd"><h3>异常告警</h3><span class="sub">登录失效 / 待重新扫码 / 今日失败</span></div>
+              <div class="card-bd" style="max-height:260px;overflow:auto">
+                <div v-if="!(dash.login_invalid||[]).length && !(dash.rescan_required||[]).length && !dash.today_failed" class="empty">
+                  <span class="ico">☘</span>一切正常
+                </div>
+                <div v-for="a in dash.login_invalid" :key="'inv'+a.id" class="row" style="padding:6px 0;border-bottom:1px dashed var(--border-soft)">
+                  <span class="tag-dot dot-bad"></span>
+                  <b>{{ a.remark || a.roleName }}</b>
+                  <span class="small muted">{{ a.roleName }} · 区{{ a.partition }}</span>
+                  <div class="spacer" style="flex:1"></div>
+                  <el-tag size="small" type="danger">登录失效</el-tag>
+                  <el-button size="small" text @click="openAccount(a.id)">处理</el-button>
+                </div>
+                <div v-for="a in dash.rescan_required" :key="'rescan'+a.id" class="row" style="padding:6px 0;border-bottom:1px dashed var(--border-soft)">
+                  <span class="tag-dot dot-warn"></span>
+                  <b>{{ a.remark || a.roleName }}</b>
+                  <span class="small muted" :title="a.reason">QQ {{ a.qq_uin || '未绑定' }} · 需重新扫码，自动续期已暂停</span>
+                  <div class="spacer" style="flex:1"></div>
+                  <el-tag size="small" type="warning">需重新扫码</el-tag>
+                  <el-button size="small" text @click="openAccount(a.id)">查看</el-button>
+                </div>
+                <div v-for="a in failedAccounts" :key="'f'+a.id" class="row" style="padding:6px 0;border-bottom:1px dashed var(--border-soft)">
+                  <span class="tag-dot dot-bad"></span>
+                  <b>{{ a.remark || a.roleName }}</b>
+                  <span class="small muted">{{ a.last_result }}</span>
+                  <div style="flex:1"></div>
+                  <el-button size="small" text @click="runAccount(a.id)">重跑</el-button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>账号执行概览</h3>
+              <div class="spacer"></div>
+              <el-button size="small" @click="startScan" :loading="scan.running">全账号扫描</el-button>
+            </div>
+            <div class="card-bd tight">
+              <el-table :data="dash.accounts" size="small" style="width:100%" v-loading="loadingDash">
+                <el-table-column label="账号" min-width="170">
+                  <template #default="s">
+                    <div class="row" style="gap:6px">
+                      <span class="tag-dot" :class="s.row.login_invalid ? 'dot-bad' : (s.row.renew_rescan_required ? 'dot-warn' : (s.row.enabled ? 'dot-ok':'dot-idle'))"></span>
+                      <b>{{ s.row.remark || s.row.roleName || ('#'+s.row.id) }}</b>
+                    </div>
+                    <div class="small muted">{{ s.row.roleName }} · 区{{ s.row.partition }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="今日签到" width="110">
+                  <template #default="s">
+                    <el-tag v-if="s.row.signed===true" size="small" type="success">已签</el-tag>
+                    <el-tag v-else-if="s.row.signed===false" size="small" type="warning">未签</el-tag>
+                    <span v-else class="muted small">{{ s.row.scan_error || '未扫描' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="任务进度" min-width="180">
+                  <template #default="s">
+                    <el-progress v-if="s.row.tasks_total" :percentage="Math.round((s.row.tasks_done||0)*100/(s.row.tasks_total||1))"
+                                 :stroke-width="7" :show-text="false"></el-progress>
+                    <span class="small muted" v-if="s.row.tasks_total">{{ s.row.tasks_done }}/{{ s.row.tasks_total }}</span>
+                    <span class="small muted" v-else>—</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="integral" label="活跃积分" width="90"></el-table-column>
+                <el-table-column label="最近执行" min-width="150">
+                  <template #default="s">
+                    <div class="small">{{ s.row.last_run_at || '—' }}</div>
+                    <div class="small" :class="s.row.last_result==='success'?'muted':''">{{ s.row.last_result || '' }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" width="150" align="right">
+                  <template #default="s">
+                    <el-button size="small" text @click="runAccount(s.row.id)">执行</el-button>
+                    <el-button size="small" text @click="openAccount(s.row.id)">详情</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div v-if="!(dash.accounts||[]).length" class="empty"><span class="ico">◔</span>还没有账号，去「账号池」添加</div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 账号池 ================= -->
+        <template v-if="page==='accounts'">
+          <div class="card">
+            <div class="card-hd">
+              <el-input v-model="accQ" placeholder="搜索备注 / 角色 / 区服" size="small" clearable style="width:220px" @keyup.enter="loadAccounts"></el-input>
+              <el-select v-model="accStatus" size="small" style="width:132px" placeholder="全部状态" @change="loadAccounts">
+                <el-option label="全部状态" value=""></el-option><el-option label="正常" value="ok"></el-option>
+                <el-option label="需重新扫码" value="rescan_required"></el-option>
+                <el-option label="登录失效" value="login_invalid"></el-option><el-option label="已停用" value="disabled"></el-option>
+              </el-select>
+              <el-select v-model="accSort" size="small" style="width:132px" @change="loadAccounts">
+                <el-option label="按 ID" value="id"></el-option><el-option label="按备注" value="remark"></el-option>
+                <el-option label="按最近执行" value="last_run_at"></el-option>
+              </el-select>
+              <div class="spacer"></div>
+              <el-radio-group v-model="accView" size="small">
+                <el-radio-button value="card">卡片</el-radio-button>
+                <el-radio-button value="table">表格</el-radio-button>
+              </el-radio-group>
+              <el-button size="small" @click="startScan" :loading="scan.running">扫描</el-button>
+              <el-button size="small" type="primary" plain @click="openQr">扫码登录（QQ/微信）</el-button>
+              <el-button size="small" type="primary" @click="openCreate">新建账号</el-button>
+            </div>
+            <div class="card-bd" v-loading="loadingAcc">
+              <div class="row wrap" style="margin-bottom:12px" v-if="selectedIds.length">
+                <span class="small muted">已选 {{ selectedIds.length }} 个</span>
+                <el-button size="small" @click="batch('enable')">启用</el-button>
+                <el-button size="small" @click="batch('disable')">停用</el-button>
+                <el-button size="small" @click="batch('run')">批量执行</el-button>
+                <el-button size="small" type="danger" plain @click="batch('delete')">批量删除</el-button>
+                <el-button size="small" text @click="selectedIds=[]">清空选择</el-button>
+              </div>
+
+              <!-- 卡片视图 -->
+              <div v-if="accView==='card'">
+                <div class="acc-grid" v-if="accounts.length">
+                  <div v-for="a in accounts" :key="a.id" class="acc-card"
+                       :class="{invalid: a.login_invalid, rescan: a.renew_rescan_required, disabled: !a.enabled}">
+                    <div class="bar"></div>
+                    <div class="acc-hd">
+                      <el-checkbox :model-value="selectedIds.includes(a.id)" @change="onSelect(a.id, $event)"></el-checkbox>
+                      <div class="acc-name">{{ a.remark || ('#'+a.id) }}</div>
+                      <div style="flex:1"></div>
+                      <el-tag v-if="a.login_invalid" size="small" type="danger">失效</el-tag>
+                      <el-tag v-else-if="a.renew_rescan_required" size="small" type="warning" :title="a.renew_rescan_reason">需重新扫码</el-tag>
+                      <el-tag v-else-if="!a.enabled" size="small" type="info">停用</el-tag>
+                      <el-tag v-else size="small" type="success">正常</el-tag>
+                    </div>
+                    <div class="acc-role">{{ a.roleName || '未绑定角色' }} · 区{{ a.partition || '—' }}<span v-if="a.level"> · Lv{{ a.level }}</span></div>
+                    <div v-if="a.renew_rescan_required" class="small" style="color:var(--warn);margin-top:5px">
+                      QQ {{ a.qq_uin || '—' }} 快速登录凭证已失效，请用该 QQ 重新扫码；自动续期已暂停，新登录态入库后自动恢复。
+                    </div>
+                    <div class="acc-meta">
+                      <span class="chip">{{ platformName(a.platform) }}</span>
+                      <span class="chip" v-if="a.credential_preview && a.credential_preview.openid">openid {{ a.credential_preview.openid }}</span>
+                      <span class="chip" v-if="a.proxy_id">代理 {{ proxyName(a.proxy_id) }}</span>
+                      <span class="chip" v-else>未绑定代理</span>
+                      <span class="chip" v-if="a.token_issued_at">凭证 {{ ageText(a.token_issued_at) }}</span>
+                      <span class="chip" v-if="a.last_run_at">最近 {{ a.last_run_at.slice(5,16) }}</span>
+                    </div>
+                    <div class="acc-acts">
+                      <el-button size="small" @click="runAccount(a.id)">执行</el-button>
+                      <el-button size="small" text @click="openAccount(a.id)">详情</el-button>
+                      <el-button size="small" text @click="openEdit(a)">编辑</el-button>
+                      <el-button size="small" text @click="toggleAccount(a)">{{ a.enabled ? '停用' : '启用' }}</el-button>
+                      <el-button size="small" text type="danger" @click="delAccount(a)">删除</el-button>
+                    </div>
+                  </div>
+                </div>
+                <div v-else class="empty"><span class="ico">◔</span>没有符合条件的账号</div>
+              </div>
+
+              <!-- 表格视图 -->
+              <el-table v-else :data="accounts" size="small" style="width:100%"
+                        @selection-change="rows=>selectedIds=rows.map(r=>r.id)">
+                <el-table-column type="selection" width="42"></el-table-column>
+                <el-table-column label="账号" min-width="160">
+                  <template #default="s">
+                    <b>{{ s.row.remark || ('#'+s.row.id) }}</b>
+                    <div class="small muted">{{ s.row.roleName }} · 区{{ s.row.partition }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="platform" label="渠道" width="86"></el-table-column>
+                <el-table-column label="凭证" width="150">
+                  <template #default="s"><span class="mono small">{{ (s.row.credential_preview||{}).openid || '—' }}</span></template>
+                </el-table-column>
+                <el-table-column label="代理" min-width="110">
+                  <template #default="s">
+                    <span v-if="s.row.proxy_id" class="small">{{ proxyName(s.row.proxy_id) }}</span>
+                    <span v-else class="small" style="color:var(--warn)">未绑定</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="状态" width="96">
+                  <template #default="s">
+                    <el-tag v-if="s.row.login_invalid" size="small" type="danger">失效</el-tag>
+                    <el-tag v-else-if="s.row.renew_rescan_required" size="small" type="warning" :title="s.row.renew_rescan_reason">需重新扫码</el-tag>
+                    <el-tag v-else-if="!s.row.enabled" size="small" type="info">停用</el-tag>
+                    <el-tag v-else size="small" type="success">正常</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="last_run_at" label="最近执行" min-width="150"></el-table-column>
+                <el-table-column label="操作" width="230" align="right">
+                  <template #default="s">
+                    <el-button size="small" text @click="runAccount(s.row.id)">执行</el-button>
+                    <el-button size="small" text @click="openAccount(s.row.id)">详情</el-button>
+                    <el-button size="small" text @click="openEdit(s.row)">编辑</el-button>
+                    <el-button size="small" text @click="toggleAccount(s.row)">{{ s.row.enabled?'停用':'启用' }}</el-button>
+                    <el-button size="small" text type="danger" @click="delAccount(s.row)">删除</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div class="small muted" style="margin-top:10px">共 {{ accTotal }} 个账号</div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 代理池 ================= -->
+        <template v-if="page==='proxies'">
+          <div class="grid g-4">
+            <div class="card kpi brand">
+              <span class="spark">⇄</span>
+              <div class="label">代理总数</div>
+              <div class="value">{{ proxyState.total }}</div>
+              <div class="foot">已启用 {{ proxyState.proxies.filter(p => p.enabled).length }} 个</div>
+            </div>
+            <div class="card kpi ok">
+              <span class="spark">✓</span>
+              <div class="label">健康</div>
+              <div class="value">{{ proxyState.counts.healthy || 0 }}</div>
+              <div class="foot">降级 {{ proxyState.counts.degraded || 0 }} · 不健康 {{ proxyState.counts.unhealthy || 0 }}</div>
+            </div>
+            <div class="card kpi warn">
+              <span class="spark">?</span>
+              <div class="label">未检测</div>
+              <div class="value">{{ proxyState.counts.unknown || 0 }}</div>
+              <div class="foot">自动探活{{ proxyState.health_enabled ? '已开启' : '已关闭' }}</div>
+            </div>
+            <div class="card kpi brand">
+              <span class="spark">◉</span>
+              <div class="label">已绑定账号</div>
+              <div class="value">{{ proxyState.bound_accounts }}<span style="font-size:15px;font-weight:500"> / {{ proxyState.total_accounts }}</span></div>
+              <div class="foot">未绑定账号执行时会被拒绝</div>
+            </div>
+          </div>
+
+          <div class="hint" style="margin-bottom:14px">
+            账号执行必须持有<b>已绑定、已启用且未被判定不健康</b>的代理租约，不会静默直连兜底；同一代理同时执行的账号数不会超过「最大并发」。
+            探测失败按阈值累计，达到阈值后标记不健康并停止调度，需重新检测通过后恢复。代理密码只加密保存于服务端，接口不回传密码或带凭据的 URL。
+          </div>
+
+          <div class="card">
+            <div class="card-hd">
+              <h3>出站代理</h3>
+              <span class="sub">活跃租约 {{ proxyState.active_leases.length }} 个</span>
+              <div class="spacer"></div>
+              <el-button size="small" @click="loadProxies(); loadProxyAccounts()" :loading="loadingProxies">刷新</el-button>
+              <el-button size="small" type="primary" plain @click="go('config')">探活设置</el-button>
+              <el-button size="small" type="primary" @click="openProxyCreate">新增代理</el-button>
+            </div>
+            <div class="card-bd" v-loading="loadingProxies">
+              <el-table :data="proxyState.proxies" size="small" style="width:100%" row-key="id">
+                <el-table-column label="代理" min-width="190">
+                  <template #default="s">
+                    <b>{{ s.row.name || ('#' + s.row.id) }}</b>
+                    <div class="mono small muted">{{ proxyEndpoint(s.row) }}</div>
+                    <div class="small muted">#{{ s.row.id }} · {{ s.row.has_username ? '含认证' : '无认证' }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="健康状态" width="118">
+                  <template #default="s">
+                    <el-tag size="small" :type="proxyStatusTag(s.row.status)">{{ proxyStatusText(s.row.status) }}</el-tag>
+                    <div v-if="s.row.latency_ms !== null && s.row.latency_ms !== undefined" class="small muted" style="margin-top:4px">{{ s.row.latency_ms }} ms</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="最近检测" min-width="165">
+                  <template #default="s">
+                    <div class="small">{{ s.row.last_checked_at || '尚未检测' }}</div>
+                    <div class="small muted">连续失败 {{ s.row.fail_count || 0 }} 次</div>
+                    <div v-if="s.row.last_ok_at" class="small muted">上次成功 {{ s.row.last_ok_at }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="绑定账号 / 并发" min-width="175">
+                  <template #default="s">
+                    <div class="small" :title="proxyBoundTitle(s.row.id)">{{ proxyBoundText(s.row.id) }}</div>
+                    <div class="small muted">占用 {{ s.row.active_leases || 0 }} / {{ s.row.max_concurrency || 1 }}</div>
+                    <el-tag v-if="!s.row.enabled" size="small" type="info" style="margin-top:4px">已停用</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" min-width="300" align="right">
+                  <template #default="s">
+                    <el-button size="small" text :loading="checkingProxyId === s.row.id"
+                               :disabled="checkingProxyId !== null && checkingProxyId !== s.row.id"
+                               @click="checkProxy(s.row)">检测</el-button>
+                    <el-button size="small" text @click="openBindProxy(s.row)">绑定</el-button>
+                    <el-button size="small" text @click="openProxyEdit(s.row)">编辑</el-button>
+                    <el-button size="small" text :loading="togglingProxyId === s.row.id"
+                               :disabled="togglingProxyId !== null && togglingProxyId !== s.row.id"
+                               @click="toggleProxy(s.row)">{{ s.row.enabled ? '停用' : '启用' }}</el-button>
+                    <el-button size="small" text type="danger" @click="delProxy(s.row)">删除</el-button>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <div class="empty"><span class="ico">⇄</span>还没有代理，点击「新增代理」添加出站出口</div>
+                </template>
+              </el-table>
+
+              <div v-if="proxyState.active_leases.length" style="margin-top:14px">
+                <div class="small muted" style="margin-bottom:6px">当前活跃租约（到期后自动回收，正常结束会立即释放）</div>
+                <div class="row wrap" style="gap:8px">
+                  <span v-for="l in proxyState.active_leases" :key="l.lease_id" class="chip">
+                    {{ l.account_id === 0 ? '系统任务' : ('账号 #' + l.account_id) }} → {{ proxyName(l.proxy_id) }}
+                  </span>
+                </div>
+              </div>
+              <div class="small muted" style="margin-top:10px">
+                探活使用独立 HTTPS 请求，不携带任何账号登录态；修改协议、主机、端口、用户名、密码，或停用代理，都会立即使相关旧租约失效。
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 卡密管理 ================= -->
+        <template v-if="page==='cards'">
+          <div class="card">
+            <div class="card-hd">
+              <div class="card-t">卡密管理</div>
+              <div class="row wrap">
+                <el-button type="primary" size="small" @click="openCardGen">批量生成</el-button>
+                <el-button size="small" @click="exportCards">导出未使用</el-button>
+                <el-button size="small" @click="openCardLink">生成扫码链接</el-button>
+                <el-button size="small" text @click="loadCards">刷新</el-button>
+              </div>
+            </div>
+
+            <div class="kpis">
+              <div class="kpi"><div class="kpi-k">总卡密</div><div class="kpi-v">{{ cardStats.total || 0 }}</div></div>
+              <div class="kpi"><div class="kpi-k">未使用</div><div class="kpi-v ok">{{ cardStats.unused || 0 }}</div></div>
+              <div class="kpi"><div class="kpi-k">已绑定</div><div class="kpi-v">{{ cardStats.bound || 0 }}</div></div>
+              <div class="kpi"><div class="kpi-k">已过期</div><div class="kpi-v warn">{{ cardStats.expired || 0 }}</div></div>
+              <div class="kpi"><div class="kpi-k">已禁用</div><div class="kpi-v bad">{{ cardStats.disabled || 0 }}</div></div>
+            </div>
+
+            <div class="row wrap" style="margin:12px 0">
+              <el-select v-model="cardFilter.status" placeholder="全部状态" clearable size="small"
+                         style="width:140px" @change="loadCards">
+                <el-option v-for="(t,k) in CARD_STATUS" :key="k" :label="t" :value="k"></el-option>
+              </el-select>
+              <el-input v-model="cardFilter.keyword" size="small" clearable
+                        placeholder="卡密 / 备注 / 角色 / 批次" style="width:240px"
+                        @keyup.enter="loadCards"></el-input>
+              <el-button size="small" @click="loadCards">查询</el-button>
+              <div style="flex:1"></div>
+              <span class="small muted">卡密明文加密存储，列表只显示掩码；导出可拿明文发货</span>
+            </div>
+
+            <el-table :data="cards" size="small" style="width:100%">
+              <el-table-column label="卡密" width="168">
+                <template #default="s"><span class="mono">{{ s.row.code_mask }}</span></template>
+              </el-table-column>
+              <el-table-column label="套餐" width="76">
+                <template #default="s">{{ s.row.plan_days }} 天</template>
+              </el-table-column>
+              <el-table-column label="状态" width="96">
+                <template #default="s">
+                  <el-tag size="small" :type="cardTagType(s.row.status)">{{ s.row.status_text }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="绑定账号" min-width="160">
+                <template #default="s">
+                  <span v-if="s.row.bound_role_name">{{ s.row.bound_role_name }}</span>
+                  <span v-else class="muted">—</span>
+                  <span v-if="s.row.bound_account_id" class="small muted"> #{{ s.row.bound_account_id }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="服务到期" width="150">
+                <template #default="s">{{ s.row.service_until || '—' }}</template>
+              </el-table-column>
+              <el-table-column prop="created_at" label="生成时间" width="150"></el-table-column>
+              <el-table-column prop="note" label="备注" min-width="100"></el-table-column>
+              <el-table-column label="操作" width="170" align="right">
+                <template #default="s">
+                  <el-button v-if="s.row.status==='unused'" size="small" text type="danger"
+                             @click="cardDisable(s.row)">禁用</el-button>
+                  <el-button v-if="s.row.status==='disabled'" size="small" text
+                             @click="cardEnable(s.row)">恢复</el-button>
+                  <el-button v-if="s.row.status==='bound'" size="small" text type="warning"
+                             @click="cardUnbind(s.row)">解绑</el-button>
+                  <span v-if="s.row.status==='expired'" class="small muted">—</span>
+                </template>
+              </el-table-column>
+            </el-table>
+            <div class="small muted" style="margin-top:10px">共 {{ cardTotal }} 条</div>
+          </div>
+        </template>
+
+        <!-- ================= 任务中心 ================= -->
+        <template v-if="page==='tasks'">
+          <div class="card">
+            <div class="card-hd">
+              <h3>执行队列</h3>
+              <span class="sub">账号内串行 · 账号间并发 {{ queue.concurrency }} · 与定时任务共用账号锁</span>
+              <div class="spacer"></div>
+              <el-button size="small" @click="startScan" :loading="scan.running">扫描全账号</el-button>
+              <el-button size="small" type="primary" @click="enqueueAll">全部启用账号执行</el-button>
+            </div>
+            <div class="card-bd tight">
+              <div class="row wrap" style="margin-bottom:10px">
+                <span class="chip">排队 {{ queue.pending || 0 }}</span>
+                <span class="chip done">成功 {{ (queue.counts||{}).success || 0 }}</span>
+                <span class="chip">失败 {{ (queue.counts||{}).fail || 0 }}</span>
+                <span class="chip">失效 {{ (queue.counts||{}).login_invalid || 0 }}</span>
+                <span class="chip off">取消 {{ (queue.counts||{}).cancelled || 0 }}</span>
+                <span class="small muted" v-if="scan.running">扫描中：{{ scan.progress }} ({{ scan.done }}/{{ scan.total }})</span>
+              </div>
+              <el-table :data="queue.jobs" size="small" style="width:100%">
+                <el-table-column label="账号" min-width="150">
+                  <template #default="s"><b>{{ s.row.remark || ('#'+s.row.account_id) }}</b>
+                    <div class="small muted">{{ s.row.role }}</div></template>
+                </el-table-column>
+                <el-table-column label="状态" width="110">
+                  <template #default="s">
+                    <el-tag size="small" :type="jobTag(s.row.state)">{{ jobText(s.row.state) }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="msg" label="说明" min-width="180"></el-table-column>
+                <el-table-column prop="started_at" label="开始" width="150"></el-table-column>
+                <el-table-column prop="finished_at" label="结束" width="150"></el-table-column>
+                <el-table-column label="操作" width="130" align="right">
+                  <template #default="s">
+                    <el-button size="small" text :disabled="s.row.state !== 'queued'" @click="cancelJob(s.row)">取消</el-button>
+                    <el-button size="small" text @click="retryJob(s.row)">重试</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>任务类型开关</h3><span class="sub">关闭后自动执行时跳过该任务</span></div>
+            <div class="card-bd">
+              <div class="row wrap" style="gap:10px">
+                <div v-for="t in taskTypes.auto" :key="t.index" class="chip" :class="t.enabled?'done':'off'">
+                  <el-switch :model-value="t.enabled" size="small" @change="onTaskToggle(t.index, $event)"></el-switch>
+                  {{ t.name }}
+                </div>
+              </div>
+              <div class="divider"></div>
+              <div class="small muted" style="margin-bottom:6px">需人工完成（不自动绕过）：</div>
+              <div class="row wrap" style="gap:8px">
+                <span v-for="t in taskTypes.manual" :key="t.index" class="chip manual">{{ t.name }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>扫描结果</h3><span class="sub">{{ scan.at || '尚未扫描' }}</span></div>
+            <div class="card-bd">
+              <div v-for="a in scan.accounts" :key="a.account_id" style="padding:10px 0;border-bottom:1px dashed var(--border-soft)">
+                <div class="row wrap">
+                  <b>{{ a.remark || ('#'+a.account_id) }}</b>
+                  <span class="small muted">{{ a.role }}</span>
+                  <el-tag size="small" v-if="a.signed" type="success">今日已签</el-tag>
+                  <el-tag size="small" v-else-if="a.signed===false" type="warning">未签</el-tag>
+                  <span class="chip">积分 {{ a.integral === null || a.integral === undefined ? '—' : a.integral }}</span>
+                  <span class="chip" v-if="a.error" style="color:var(--danger)">{{ a.error }}</span>
+                  <div style="flex:1"></div>
+                  <el-button size="small" text @click="runAccount(a.account_id)">执行</el-button>
+                </div>
+                <div class="row wrap" style="gap:6px;margin-top:6px" v-if="a.tasks.length">
+                  <span v-for="t in a.tasks" :key="t.index" class="chip" :class="t.curDone ? 'done':'todo'">
+                    {{ t.name }}<span v-if="t.leftQual>0">· 可领</span>
+                  </span>
+                </div>
+                <div class="small muted" v-if="a.welfare && a.welfare.length" style="margin-top:4px">
+                  福利包：<span v-for="w in a.welfare" :key="w.index">{{ w.name }}{{ w.leftQual>0 ? '（可领）' : '' }}　</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 奖励台账 ================= -->
+        <template v-if="page==='rewards'">
+          <div class="card">
+            <div class="card-hd">
+              <el-select v-model="rwAccount" size="small" clearable placeholder="全部账号" style="width:170px" @change="loadRewards">
+                <el-option v-for="a in accounts" :key="a.id" :label="a.remark || a.roleName || ('#'+a.id)" :value="a.id"></el-option>
+              </el-select>
+              <el-select v-model="rwKind" size="small" clearable placeholder="全部类型" style="width:130px" @change="loadRewards">
+                <el-option label="签到礼包" value="sign"></el-option><el-option label="任务奖励" value="task"></el-option>
+                <el-option label="活跃度档位" value="tier"></el-option><el-option label="福利包" value="welfare"></el-option>
+                <el-option label="活跃度抽奖" value="draw"></el-option>
+              </el-select>
+              <el-date-picker v-model="rwRange" type="daterange" size="small" style="width:250px"
+                              value-format="YYYY-MM-DD" start-placeholder="开始" end-placeholder="结束"
+                              @change="loadRewards"></el-date-picker>
+              <div class="spacer"></div>
+              <el-button size="small" @click="exportRewards">导出 CSV</el-button>
+            </div>
+            <div class="card-bd">
+              <div class="grid g-4" style="margin-bottom:14px">
+                <div class="card kpi" v-for="k in rewards.by_kind" :key="k.k">
+                  <div class="label">{{ kindName(k.k) }}</div>
+                  <div class="value">{{ k.c || 0 }}</div>
+                  <div class="foot">{{ k.n }} 条记录</div>
+                </div>
+                <div class="card kpi" v-if="!(rewards.by_kind||[]).length">
+                  <div class="label">暂无台账</div><div class="value">0</div><div class="foot">执行一次签到后产生</div>
+                </div>
+              </div>
+              <el-table :data="rewards.rewards" size="small" style="width:100%">
+                <el-table-column prop="run_date" label="日期" width="108"></el-table-column>
+                <el-table-column label="账号" min-width="150">
+                  <template #default="s">{{ s.row.account_remark || '—' }}<span class="small muted"> · {{ s.row.account_role }}</span></template>
+                </el-table-column>
+                <el-table-column label="类型" width="110">
+                  <template #default="s"><el-tag size="small">{{ kindName(s.row.kind) }}</el-tag></template>
+                </el-table-column>
+                <el-table-column prop="name" label="奖励" min-width="180"></el-table-column>
+                <el-table-column prop="package_id" label="礼包ID" width="110"></el-table-column>
+                <el-table-column prop="source" label="来源" width="110"></el-table-column>
+                <el-table-column prop="created_at" label="时间" width="160"></el-table-column>
+              </el-table>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 日志中心 ================= -->
+        <template v-if="page==='logs'">
+          <div class="card">
+            <div class="card-hd">
+              <el-tabs v-model="logChannel" @tab-change="loadLogs" style="margin-bottom:-14px">
+                <el-tab-pane label="全部" name=""></el-tab-pane><el-tab-pane label="签到" name="签到"></el-tab-pane>
+                <el-tab-pane label="任务" name="任务"></el-tab-pane><el-tab-pane label="福利" name="福利"></el-tab-pane>
+                <el-tab-pane label="系统" name="系统"></el-tab-pane><el-tab-pane label="安全" name="安全"></el-tab-pane>
+              </el-tabs>
+              <div class="spacer"></div>
+              <el-switch v-model="logLive" size="small" active-text="实时" style="margin-right:8px" @change="toggleLive"></el-switch>
+              <el-button size="small" @click="exportLogs('csv')">导出 CSV</el-button>
+              <el-button size="small" @click="exportLogs('zip')">导出 ZIP</el-button>
+            </div>
+            <div class="card-bd">
+              <div class="row wrap" style="margin-bottom:12px">
+                <el-select v-model="logAccount" size="small" clearable placeholder="全部账号" style="width:180px" @change="loadLogs">
+                  <el-option v-for="a in accounts" :key="a.id"
+                             :label="(a.remark || '#'+a.id) + ' · ' + (a.roleName||'')" :value="a.id"></el-option>
+                </el-select>
+                <el-select v-model="logResult" size="small" clearable placeholder="全部结果" style="width:130px" @change="loadLogs">
+                  <el-option label="成功" value="success"></el-option><el-option label="失败" value="fail"></el-option>
+                  <el-option label="登录失效" value="login_invalid"></el-option><el-option label="跳过" value="skip"></el-option>
+                  <el-option label="信息" value="info"></el-option>
+                </el-select>
+                <el-date-picker v-model="logRange" type="daterange" size="small" style="width:250px"
+                                value-format="YYYY-MM-DD" start-placeholder="开始" end-placeholder="结束"
+                                @change="loadLogs"></el-date-picker>
+                <el-input v-model="logKeyword" size="small" placeholder="关键词（详情/动作/账号）" clearable
+                          style="width:220px" @keyup.enter="loadLogs"></el-input>
+                <el-button size="small" @click="loadLogs">查询</el-button>
+                <span class="small muted" v-if="logAccount">已按账号筛选
+                  <el-button size="small" text @click="logAccount=null;loadLogs()">清除</el-button></span>
+              </div>
+              <el-table :data="logs" size="small" style="width:100%" v-loading="loadingLogs">
+                <el-table-column prop="run_time" label="时间" width="152"></el-table-column>
+                <el-table-column label="频道" width="86">
+                  <template #default="s"><el-tag size="small" effect="plain">{{ s.row.channel }}</el-tag></template>
+                </el-table-column>
+                <el-table-column label="账号" min-width="150">
+                  <template #default="s">
+                    <span>{{ s.row.account_remark || '系统' }}</span>
+                    <span class="small muted" v-if="s.row.account_role"> · {{ s.row.account_role }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="action" label="动作" width="120"></el-table-column>
+                <el-table-column label="结果" width="100">
+                  <template #default="s">
+                    <el-tag size="small" :type="logTag(s.row.result)">{{ logResultText(s.row.result) }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="detail" label="详情" min-width="300" show-overflow-tooltip></el-table-column>
+              </el-table>
+              <div class="row" style="margin-top:12px">
+                <span class="small muted">共 {{ logTotal }} 条</span>
+                <div style="flex:1"></div>
+                <el-pagination v-model:current-page="logPage" :page-size="logSize" layout="prev, pager, next"
+                               :total="logTotal" @current-change="loadLogs"></el-pagination>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 配置中心 ================= -->
+        <template v-if="page==='config'">
+          <div class="grid g-2" v-loading="rawSaving">
+            <div class="card">
+              <div class="card-hd"><h3>调度</h3><span class="sub">改完立即生效，无需重启</span></div>
+              <div class="card-bd">
+                <div class="form-grid">
+                  <div><label class="form-label">启用定时</label>
+                    <el-switch v-model="cfg.schedule.enabled" @change="saveCfg"></el-switch></div>
+                  <div><label class="form-label">每日执行时间</label>
+                    <el-time-select v-model="cfg.schedule.time" start="00:00" step="00:05" end="23:55"
+                                    style="width:100%" @change="saveCfg"></el-time-select></div>
+                  <div><label class="form-label">错峰窗口（分钟，0-1440）</label>
+                    <el-input-number v-model="cfg.schedule.window_minutes" :min="0" :max="1440" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">并发账号数（1-20）</label>
+                    <el-input-number v-model="cfg.schedule.concurrency" :min="1" :max="20" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div class="full"><label class="form-label">补跑时间点（逗号分隔）</label>
+                    <el-input v-model="cfg.schedule.retriesText" placeholder="23:05,23:20,23:45" @blur="saveRetries"></el-input></div>
+                  <div><label class="form-label">抖动下限（秒）</label>
+                    <el-input-number v-model="cfg.schedule.jitter_min" :min="0" :max="300" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">抖动上限（秒）</label>
+                    <el-input-number v-model="cfg.schedule.jitter_max" :min="cfg.schedule.jitter_min || 0" :max="600" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">时区</label><el-input v-model="cfg.schedule.timezone" disabled></el-input></div>
+                </div>
+                <div class="hint">启用账号在主时间起的错峰窗口内按 ID 确定性分桶，桶内叠加抖动；同一账号始终串行。改主时间、窗口或抖动只重排尚未派发的计划，补跑只处理当天未成功的账号。</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><h3>模块开关</h3><span class="sub">关闭的模块在执行时直接跳过</span></div>
+              <div class="card-bd">
+                <div class="row wrap" style="gap:18px;margin-bottom:14px">
+                  <el-checkbox v-model="cfg.modules.sign" @change="saveCfg">签到</el-checkbox>
+                  <el-checkbox v-model="cfg.modules.tasks" @change="saveCfg">积分任务</el-checkbox>
+                  <el-checkbox v-model="cfg.modules.welfare" @change="saveCfg">福利包</el-checkbox>
+                  <el-checkbox v-model="cfg.modules.draw" @change="saveCfg">活跃度抽奖</el-checkbox>
+                </div>
+                <div class="small muted" style="margin-bottom:6px">自动任务类型</div>
+                <div class="row wrap" style="gap:8px">
+                  <el-checkbox v-for="(v,k) in cfg.modules.task_types" :key="k" v-model="cfg.modules.task_types[k]"
+                               @change="saveCfg">{{ taskName(k) }}</el-checkbox>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><h3>网络</h3><span class="sub">ULink 中转（Cloudflare Worker）</span>
+                <div class="spacer"></div>
+                <el-button size="small" @click="testNet" :loading="testing.net">连通性测试</el-button>
+              </div>
+              <div class="card-bd">
+                <div class="form-grid">
+                  <div class="full"><label class="form-label">中转地址</label>
+                    <el-input v-model="cfg.network.ulink_proxy_url" placeholder="https://ulink-proxy.xxx.workers.dev" @blur="saveCfg"></el-input></div>
+                  <div class="full"><label class="form-label">中转密钥（X-Proxy-Key）</label>
+                    <el-input v-model="cfg.network.ulink_proxy_key" type="password" show-password autocomplete="new-password"
+                              :placeholder="cfg.network.ulink_proxy_key_masked || '未设置'" @blur="saveCfg"></el-input>
+                    <div class="hint">已保存的密钥不回显；留空表示保持不变，只有输入新值并移开焦点才会更新。</div>
+                    <el-button v-if="cfg.network.has_ulink_proxy_key" size="small" type="danger" plain :disabled="rawSaving"
+                               @click="clearSecret('network','ulink_proxy_key','ULink 中转密钥')">清除已保存密钥</el-button></div>
+                  <div><label class="form-label">请求超时（秒）</label>
+                    <el-input-number v-model="cfg.network.timeout" :min="3" :max="120" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">失败重试次数</label>
+                    <el-input-number v-model="cfg.network.retries" :min="0" :max="5" style="width:100%" @change="saveCfg"></el-input-number></div>
+                </div>
+                <div class="hint">留空中转地址则直接以 ulinkact.game.qq.com 为目标（部分网络不可达）；无论是否启用中转，账号请求仍强制经过绑定代理，不会直连。</div>
+                <div v-if="testing.netResult" style="margin-top:10px">
+                  <div v-for="c in testing.netResult" :key="c.key" class="row small">
+                    <span class="tag-dot" :class="c.ok?'dot-ok':'dot-bad'"></span>
+                    {{ c.name }} · {{ c.ms }}ms · {{ c.detail }}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><h3>代理池</h3><span class="sub">健康探测与租约参数，改完立即生效</span></div>
+              <div class="card-bd">
+                <div class="form-grid">
+                  <div><label class="form-label">启用后台自动探活</label>
+                    <el-switch v-model="cfg.proxy_pool.health_check_enabled" @change="saveCfg"></el-switch></div>
+                  <div><label class="form-label">探活间隔（分钟）</label>
+                    <el-input-number v-model="cfg.proxy_pool.health_interval_minutes" :min="1" :max="1440" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div class="full"><label class="form-label">探活目标 URL</label>
+                    <el-input v-model="cfg.proxy_pool.health_url" placeholder="https://api.weixin.qq.com/" @blur="saveCfg"></el-input>
+                    <div class="hint">仅允许 http/https，使用无业务状态的轻量请求；不经过代理成功不会计入结果。</div></div>
+                  <div><label class="form-label">单次探活超时（秒）</label>
+                    <el-input-number v-model="cfg.proxy_pool.health_timeout" :min="1" :max="60" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">判定不健康的连续失败次数</label>
+                    <el-input-number v-model="cfg.proxy_pool.failure_threshold" :min="1" :max="100" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">租约有效期 TTL（秒）</label>
+                    <el-input-number v-model="cfg.proxy_pool.lease_ttl_seconds" :min="10" :max="3600" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">等待可用租约上限（秒）</label>
+                    <el-input-number v-model="cfg.proxy_pool.lease_wait_seconds" :min="0" :max="300" style="width:100%" @change="saveCfg"></el-input-number></div>
+                </div>
+                <div class="hint">关闭自动探活后，仍可在代理池页手动点击「检测」；达到失败阈值被标记为不健康的代理不会自动恢复调度。</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><h3>通知</h3><span class="sub">Webhook / Server酱 / Telegram</span>
+                <div class="spacer"></div>
+                <el-button size="small" @click="testNotify" :loading="testing.notify">发送测试</el-button>
+              </div>
+              <div class="card-bd">
+                <div class="form-grid">
+                  <div class="full"><label class="form-label">启用通知</label>
+                    <el-switch v-model="cfg.notify.enabled" @change="saveCfg"></el-switch></div>
+                  <div class="full"><label class="form-label">Webhook URL</label>
+                    <el-input v-model="cfg.notify.webhook_url" type="password" show-password autocomplete="new-password"
+                              :placeholder="cfg.notify.webhook_url_masked || '未设置（POST JSON）'" @blur="saveCfg"></el-input></div>
+                  <div class="full" v-if="cfg.notify.has_webhook_url">
+                    <el-button size="small" type="danger" plain :disabled="rawSaving"
+                               @click="clearSecret('notify','webhook_url','Webhook URL')">清除已保存密钥</el-button></div>
+                  <div class="full"><label class="form-label">Server酱 SendKey</label>
+                    <el-input v-model="cfg.notify.serverchan_key" type="password" show-password autocomplete="new-password"
+                              :placeholder="cfg.notify.serverchan_key_masked || '未设置'" @blur="saveCfg"></el-input></div>
+                  <div class="full" v-if="cfg.notify.has_serverchan_key">
+                    <el-button size="small" type="danger" plain :disabled="rawSaving"
+                               @click="clearSecret('notify','serverchan_key','Server酱 SendKey')">清除已保存密钥</el-button></div>
+                  <div><label class="form-label">Telegram Bot Token</label>
+                    <el-input v-model="cfg.notify.telegram_token" type="password" show-password autocomplete="new-password"
+                              :placeholder="cfg.notify.telegram_token_masked || '未设置'" @blur="saveCfg"></el-input></div>
+                  <div class="full" v-if="cfg.notify.has_telegram_token">
+                    <el-button size="small" type="danger" plain :disabled="rawSaving"
+                               @click="clearSecret('notify','telegram_token','Telegram Bot Token')">清除已保存密钥</el-button></div>
+                  <div><label class="form-label">Telegram Chat ID</label>
+                    <el-input v-model="cfg.notify.telegram_chat" @blur="saveCfg"></el-input></div>
+                  <div><label class="form-label">失败推送阈值</label>
+                    <el-input-number v-model="cfg.notify.fail_threshold" :min="0" :max="99" style="width:100%" @change="saveCfg"></el-input-number></div>
+                </div>
+                <div v-if="testing.notifyResult" class="hint">
+                  <div v-for="(r,i) in testing.notifyResult" :key="i">{{ r.channel }}：{{ r.ok ? '成功' : '失败' }} {{ r.detail }}</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><h3>数据与日志</h3></div>
+              <div class="card-bd">
+                <div class="form-grid">
+                  <div><label class="form-label">日志保留天数</label>
+                    <el-input-number v-model="cfg.data.log_keep_days" :min="1" :max="3650" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">自动备份</label>
+                    <el-switch v-model="cfg.data.auto_backup" @change="saveCfg"></el-switch></div>
+                  <div><label class="form-label">备份间隔（天）</label>
+                    <el-input-number v-model="cfg.data.backup_every_days" :min="1" :max="30" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">保留份数</label>
+                    <el-input-number v-model="cfg.data.backup_keep" :min="1" :max="90" style="width:100%" @change="saveCfg"></el-input-number></div>
+                </div>
+                <div class="row" style="margin-top:12px">
+                  <el-button size="small" @click="cleanupLogs">按保留天数清理日志</el-button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-hd"><h3>安全</h3></div>
+              <div class="card-bd">
+                <div class="form-grid">
+                  <div><label class="form-label">会话有效期（小时）</label>
+                    <el-input-number v-model="cfg.security.session_ttl_hours" :min="1" :max="720" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">登录失败上限</label>
+                    <el-input-number v-model="cfg.security.max_login_fail" :min="1" :max="50" style="width:100%" @change="saveCfg"></el-input-number></div>
+                  <div><label class="form-label">锁定时长（分钟）</label>
+                    <el-input-number v-model="cfg.security.lock_minutes" :min="1" :max="1440" style="width:100%" @change="saveCfg"></el-input-number></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>高级 · 原始配置</h3>
+              <span class="sub">整份 JSON 覆盖，保留未知键；校验失败不会写入</span>
+              <div class="spacer"></div>
+              <el-button size="small" :disabled="rawSaving" @click="downloadCfg">下载备份</el-button>
+              <el-button size="small" :disabled="rawSaving" @click="loadRaw">重新载入</el-button>
+              <el-button size="small" type="primary" :loading="rawSaving" @click="saveRaw">保存 JSON</el-button>
+              <el-button size="small" type="danger" plain :disabled="rawSaving" @click="resetCfg">恢复默认</el-button>
+            </div>
+            <div class="card-bd">
+              <div class="code"><textarea v-model="rawJson" spellcheck="false"></textarea></div>
+              <div class="hint">密钥字段仅显示空值与掩码元数据；下载的备份同样不含明文密钥，恢复时留空即可保留现有密钥。</div>
+              <div class="hint" v-if="rawError" style="color:var(--danger)">{{ rawError }}</div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 系统状态 ================= -->
+        <template v-if="page==='system'">
+          <div class="grid g-3">
+            <div class="card">
+              <div class="card-hd"><h3>应用</h3></div>
+              <div class="card-bd">
+                <table class="kv">
+                  <tr><td>版本</td><td>{{ (sys.app||{}).version }}</td></tr>
+                  <tr><td>启动时间</td><td>{{ (sys.app||{}).started_at }}</td></tr>
+                  <tr><td>运行时长</td><td>{{ (sys.app||{}).uptime_text }}</td></tr>
+                  <tr><td>PID</td><td class="mono">{{ (sys.app||{}).pid }}</td></tr>
+                  <tr><td>Python</td><td>{{ (sys.app||{}).python }}</td></tr>
+                  <tr><td>平台</td><td class="small">{{ (sys.app||{}).platform }}</td></tr>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-hd"><h3>主机</h3></div>
+              <div class="card-bd">
+                <table class="kv">
+                  <tr><td>CPU 核数</td><td>{{ (sys.host||{}).cpu_count }}</td></tr>
+                  <tr><td>负载(1m)</td><td>{{ fmtLoad((sys.host||{}).load1) }}</td></tr>
+                  <tr><td>内存</td><td>{{ fmtBytes(((sys.host||{}).mem||{}).used_bytes) }} / {{ fmtBytes(((sys.host||{}).mem||{}).total_bytes) }}（{{ ((sys.host||{}).mem||{}).percent }}%）</td></tr>
+                  <tr><td>磁盘</td><td>{{ fmtBytes(((sys.host||{}).disk||{}).used) }} / {{ fmtBytes(((sys.host||{}).disk||{}).total) }}（{{ ((sys.host||{}).disk||{}).percent }}%）</td></tr>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-hd"><h3>数据库</h3></div>
+              <div class="card-bd">
+                <table class="kv">
+                  <tr><td>引擎</td><td>{{ (sys.db||{}).engine }}</td></tr>
+                  <tr><td>路径</td><td class="mono small">{{ (sys.db||{}).path }}</td></tr>
+                  <tr><td>大小</td><td>{{ fmtBytes((sys.db||{}).size_bytes) }}（WAL {{ fmtBytes((sys.db||{}).wal_size_bytes) }}）</td></tr>
+                  <tr><td>表行数</td><td class="small">
+                    <span v-for="(v,k) in (sys.db||{}).tables" :key="k" class="chip" style="margin-right:4px">{{ k }} {{ v }}</span></td></tr>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>连通性体检</h3>
+              <div class="spacer"></div>
+              <el-button size="small" @click="loadHealth" :loading="loadingHealth">重新检测</el-button>
+            </div>
+            <div class="card-bd">
+              <div class="row wrap" style="gap:12px">
+                <div v-for="c in health" :key="c.key" class="card" style="padding:12px 14px;min-width:190px">
+                  <div class="row"><span class="tag-dot" :class="c.ok?'dot-ok':'dot-bad'"></span>
+                    <b class="small">{{ c.name }}</b></div>
+                  <div class="small muted" style="margin-top:6px">{{ c.ms }}ms · {{ c.detail }}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd"><h3>数据库备份</h3><span class="sub">恢复前会自动再备份一次当前库</span>
+              <div class="spacer"></div>
+              <el-button size="small" type="primary" @click="doBackup">立即备份</el-button>
+              <el-button size="small" @click="uploadRestore">上传并恢复</el-button>
+              <input ref="restoreInput" type="file" accept=".db" style="display:none" @change="onRestoreFile" />
+            </div>
+            <div class="card-bd tight">
+              <el-table :data="sys.backups" size="small" style="width:100%">
+                <el-table-column prop="file" label="文件" min-width="220"></el-table-column>
+                <el-table-column label="大小" width="110">
+                  <template #default="s">{{ fmtBytes(s.row.size) }}</template>
+                </el-table-column>
+                <el-table-column prop="mtime" label="时间" width="170"></el-table-column>
+                <el-table-column label="操作" width="180" align="right">
+                  <template #default="s">
+                    <el-button size="small" text @click="downloadBackup(s.row.file)">下载</el-button>
+                    <el-button size="small" text type="warning" @click="restoreBackup(s.row.file)">恢复</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div v-if="!(sys.backups||[]).length" class="empty"><span class="ico">▤</span>还没有备份</div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ================= 安全 ================= -->
+        <template v-if="page==='security'">
+          <div class="grid g-2">
+            <div class="card">
+              <div class="card-hd"><h3>修改密码</h3><span class="sub">立即生效，其它会话需重新登录</span></div>
+              <div class="card-bd">
+                <div class="col">
+                  <el-input v-model="pwd.old" type="password" show-password placeholder="当前密码"></el-input>
+                  <el-input v-model="pwd.new1" type="password" show-password placeholder="新密码（至少 6 位）"></el-input>
+                  <el-input v-model="pwd.new2" type="password" show-password placeholder="确认新密码"></el-input>
+                  <el-button type="primary" @click="changePwd" :loading="pwd.busy">保存</el-button>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-hd"><h3>登录与会话</h3></div>
+              <div class="card-bd">
+                <table class="kv">
+                  <tr><td>会话有效期</td><td>{{ cfg.security.session_ttl_hours }} 小时</td></tr>
+                  <tr><td>失败上限 / 锁定</td><td>{{ cfg.security.max_login_fail }} 次 / {{ cfg.security.lock_minutes }} 分钟</td></tr>
+                  <tr><td>说明</td><td class="small muted">连续失败达到上限后按 IP 锁定；改配置在「配置中心 → 安全」。</td></tr>
+                </table>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-hd"><h3>审计日志</h3><span class="sub">登录、改配置、删账号、备份恢复等关键操作</span>
+              <div class="spacer"></div>
+              <el-button size="small" @click="loadAudit">刷新</el-button>
+            </div>
+            <div class="card-bd tight">
+              <el-table :data="audit" size="small" style="width:100%">
+                <el-table-column prop="created_at" label="时间" width="170"></el-table-column>
+                <el-table-column prop="action" label="操作" width="140"></el-table-column>
+                <el-table-column prop="target" label="对象" min-width="150"></el-table-column>
+                <el-table-column prop="detail" label="说明" min-width="220"></el-table-column>
+                <el-table-column prop="ip" label="IP" width="130"></el-table-column>
+              </el-table>
+              <div v-if="!audit.length" class="empty"><span class="ico">▤</span>暂无审计记录</div>
+            </div>
+          </div>
+        </template>
+
+      </div>
+    </div>
+
+    <!-- ============ 账号详情抽屉 ============ -->
+    <el-drawer v-model="drawer" :title="detailTitle" size="560px" destroy-on-close>
+      <div v-if="detail.account" class="col" v-loading="loadingDetail">
+        <div class="card">
+          <div class="card-bd">
+            <div class="row">
+              <div class="acc-name">{{ detail.account.remark || ('#'+detail.account.id) }}</div>
+              <el-tag v-if="detail.account.login_invalid" size="small" type="danger">登录失效</el-tag>
+              <el-tag v-else-if="detail.account.renew_rescan_required" size="small" type="warning">需重新扫码</el-tag>
+              <el-tag v-else-if="!detail.account.enabled" size="small" type="info">停用</el-tag>
+              <div style="flex:1"></div>
+              <el-button size="small" @click="runAccount(detail.account.id)">立即执行</el-button>
+              <el-button size="small" @click="openEdit(detail.account)">编辑</el-button>
+            </div>
+            <table class="kv" style="margin-top:10px">
+              <tr><td>角色</td><td>{{ detail.account.roleName }} · 区{{ detail.account.partition }} · {{ detail.account.platform }}</td></tr>
+              <tr><td>roleId</td><td class="mono">{{ detail.account.roleId || '—' }}</td></tr>
+              <tr><td>凭证</td><td class="mono small">{{ (detail.account.credential_preview||{}).openid || '无' }}（已脱敏）</td></tr>
+              <tr><td>凭证年龄</td><td>{{ ageText(detail.token_issued_at) }}</td></tr>
+              <tr v-if="detail.account.renew_rescan_required">
+                <td>续期待扫码</td>
+                <td style="color:var(--warn)">QQ {{ detail.account.qq_uin || '—' }} 快速登录凭证已失效，自动续期已暂停；请用该 QQ 重新扫码，新登录态入库后自动恢复。<div class="small muted" style="margin-top:4px">{{ detail.account.renew_rescan_reason }} · {{ detail.account.renew_rescan_at }}</div></td>
+              </tr>
+              <tr><td>最近执行</td><td>{{ detail.account.last_run_at || '—' }} · {{ detail.account.last_result || '' }}</td></tr>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hd"><h3>近 30 天</h3></div>
+          <div class="card-bd">
+            <div class="heat">
+              <div v-for="h in detail.history" :key="h.run_date" class="heat-cell"
+                   :class="h.status==='success'?'l4':(h.status==='fail'||h.status==='login_invalid'?'fail':'')"
+                   :title="h.run_date + ' ' + h.status"></div>
+            </div>
+          </div>
+        </div>
+        <div class="card" v-if="detail.scan">
+          <div class="card-hd"><h3>任务状态</h3></div>
+          <div class="card-bd">
+            <div class="row wrap" style="gap:6px">
+              <span v-for="t in detail.scan.tasks" :key="t.index" class="chip" :class="t.curDone?'done':'todo'">{{ t.name }}</span>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hd"><h3>最近奖励</h3><span class="sub">共 {{ detail.rewards_total }} 条</span></div>
+          <div class="card-bd tight">
+            <div v-for="r in detail.rewards" :key="r.id" class="row small" style="padding:5px 0;border-bottom:1px dashed var(--border-soft)">
+              <span class="muted">{{ r.run_date }}</span><span>{{ r.name }}</span>
+              <div style="flex:1"></div><span class="chip">{{ kindName(r.kind) }}</span>
+            </div>
+            <div v-if="!detail.rewards.length" class="empty">暂无</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hd"><h3>最近日志</h3></div>
+          <div class="card-bd tight">
+            <div v-for="l in detail.logs" :key="l.id" class="small" style="padding:5px 0;border-bottom:1px dashed var(--border-soft)">
+              <span class="muted">{{ l.run_time.slice(5,16) }}</span> {{ l.action }}
+              <el-tag size="small" :type="logTag(l.result)">{{ logResultText(l.result) }}</el-tag>
+              <div class="muted">{{ l.detail }}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="!loadingDetail" class="empty"><span class="ico">!</span>详情加载失败或账号已不存在，请关闭后重试</div>
+    </el-drawer>
+
+    <!-- ============ 新增/编辑代理 ============ -->
+    <el-dialog v-model="dlgProxy" :title="proxyForm.id ? '编辑代理' : '新增代理'" width="620px" @closed="resetProxyForm"
+               :before-close="guardProxyClose" :close-on-click-modal="!proxySaving" :close-on-press-escape="!proxySaving">
+      <div class="form-grid" v-loading="proxySaving">
+        <div><label class="form-label">名称</label>
+          <el-input v-model="proxyForm.name" maxlength="80" :disabled="proxySaving" placeholder="可选，留空使用主机名"></el-input></div>
+        <div><label class="form-label">协议</label>
+          <el-select v-model="proxyForm.scheme" :disabled="proxySaving" style="width:100%">
+            <el-option v-for="s in ['http', 'https', 'socks5', 'socks5h']" :key="s" :label="s" :value="s"></el-option>
+          </el-select></div>
+        <div><label class="form-label">主机（只填 hostname / IP）</label>
+          <el-input v-model="proxyForm.host" autocomplete="off" :disabled="proxySaving" placeholder="proxy.example.com 或 1.2.3.4"></el-input></div>
+        <div><label class="form-label">端口</label>
+          <el-input-number v-model="proxyForm.port" :min="1" :max="65535" :controls="false" :disabled="proxySaving"
+                           placeholder="1–65535" style="width:100%"></el-input-number></div>
+        <div><label class="form-label">用户名</label>
+          <el-input v-model="proxyForm.username" autocomplete="off" :disabled="proxySaving || (proxyForm.id && proxyForm.has_username && proxyForm.clear_username)"
+                    :placeholder="proxyForm.id && proxyForm.has_username ? (proxyForm.clear_username ? '将清空已保存的用户名' : '已保存，留空则保持不变；输入新值可替换') : '无认证代理留空'"></el-input></div>
+        <div><label class="form-label">密码</label>
+          <el-input v-model="proxyForm.password" type="password" show-password autocomplete="new-password"
+                    :disabled="proxySaving || (proxyForm.id && proxyForm.has_password && proxyForm.clear_password)"
+                    :placeholder="proxyForm.id && proxyForm.has_password ? (proxyForm.clear_password ? '将清空已保存的密码' : '已保存，留空则保持不变') : '无密码代理留空'"></el-input></div>
+        <div v-if="proxyForm.id && proxyForm.has_password" class="full">
+          <el-checkbox v-model="proxyForm.clear_password" :disabled="proxySaving">清空已保存的密码（改为无密码认证）</el-checkbox>
+        </div>
+        <div v-if="proxyForm.id && proxyForm.has_username" class="full">
+          <el-checkbox v-model="proxyForm.clear_username" :disabled="proxySaving">清空已保存的用户名和密码（改为无认证代理）</el-checkbox>
+        </div>
+        <div><label class="form-label">最大并发账号数（1–64）</label>
+          <el-input-number v-model="proxyForm.max_concurrency" :min="1" :max="64" :disabled="proxySaving" style="width:100%"></el-input-number>
+          <div class="hint">同一代理同时被占用的租约上限</div></div>
+        <div><label class="form-label">启用</label>
+          <el-switch v-model="proxyForm.enabledBool" :disabled="proxySaving"></el-switch></div>
+      </div>
+      <div class="hint" style="margin-top:12px">
+        仅填写主机、端口，不要粘贴带账号密码的完整代理 URL。用户名与密码仅加密保存，后端接口永不回显；修改连接信息或认证信息后会清空健康检测结果，停用会立即作废旧租约。
+        SOCKS5 / SOCKS5H 需要服务端安装 PySocks。
+      </div>
+      <template #footer>
+        <el-button @click="dlgProxy=false" :disabled="proxySaving">取消</el-button>
+        <el-button type="primary" @click="saveProxy" :loading="proxySaving">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 代理绑定账号 ============ -->
+    <el-dialog v-model="dlgBindProxy" :title="'绑定账号 · ' + (bindTarget ? (bindTarget.name || proxyEndpoint(bindTarget)) : '')" width="640px"
+               :before-close="guardBindClose" :close-on-click-modal="!bindSaving" :close-on-press-escape="!bindSaving">
+      <div class="hint" style="margin-bottom:10px">
+        勾选会把账号绑定或改绑到此代理；取消勾选会让原本绑定此代理的账号变为未绑定。绑定到其他代理的账号不受影响。
+        绑定变更会立即作废对应账号的旧租约。代理停用时不能新绑定。
+      </div>
+      <div v-loading="bindSaving" style="max-height:360px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:4px 12px">
+        <div v-for="a in proxyAccounts" :key="a.id" class="row" style="padding:8px 0;border-bottom:1px solid var(--border)">
+          <el-checkbox :model-value="bindSelected.includes(a.id)" @change="v => onBindToggle(a.id, v)">
+            {{ proxyAccountLabel(a) }}
+          </el-checkbox>
+        </div>
+        <div v-if="!proxyAccounts.length" class="empty" style="padding:24px">还没有可绑定的账号</div>
+      </div>
+      <div v-if="bindErrors.length" style="margin-top:10px;color:var(--danger);font-size:12px;line-height:1.7">
+        <div v-for="(err, i) in bindErrors" :key="i">{{ err }}</div>
+      </div>
+      <template #footer>
+        <span class="small muted" style="margin-right:12px">已选 {{ bindSelected.length }} / {{ proxyAccounts.length }} 个账号</span>
+        <el-button @click="dlgBindProxy=false" :disabled="bindSaving">取消</el-button>
+        <el-button type="primary" @click="saveBindings" :loading="bindSaving">保存绑定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 新建/编辑账号 ============ -->
+    <el-dialog v-model="dlgAcc" :title="accForm.id ? '编辑账号' : '新建账号'" width="640px"
+               :before-close="guardAccClose" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <div class="form-grid" v-loading="saving">
+        <div><label class="form-label">备注</label><el-input v-model="accForm.remark" :disabled="saving" placeholder="如：主号 / 小号A"></el-input></div>
+        <div><label class="form-label">渠道</label>
+          <el-select v-model="accForm.platform" :disabled="saving" style="width:100%">
+            <el-option label="QQ/微信（qc）" value="qc"></el-option><el-option label="QQ 扫码（qq）" value="qq"></el-option>
+            <el-option label="QQ 小程序（qqmini）" value="qqmini"></el-option>
+            <el-option label="微信小程序（wxmini）" value="wxmini"></el-option>
+          </el-select></div>
+        <div><label class="form-label">区服（partition）</label><el-input v-model="accForm.partition" :disabled="saving"></el-input></div>
+        <div><label class="form-label">platId</label><el-input v-model="accForm.platId" :disabled="saving"></el-input></div>
+        <div><label class="form-label">area</label><el-input v-model="accForm.area" :disabled="saving"></el-input></div>
+        <div><label class="form-label">roleId</label><el-input v-model="accForm.roleId" :disabled="saving"></el-input></div>
+        <div><label class="form-label">角色名</label><el-input v-model="accForm.roleName" :disabled="saving"></el-input></div>
+        <div><label class="form-label">启用</label><el-switch v-model="accForm.enabledBool" :disabled="saving"></el-switch></div>
+        <div class="full"><label class="form-label">出站代理</label>
+          <el-select v-model="accForm.proxy_id" :disabled="saving" style="width:100%" placeholder="请选择代理">
+            <el-option :value="0" label="未绑定（执行时将被拒绝，不会直连）"></el-option>
+            <el-option v-for="p in proxyState.proxies" :key="p.id" :value="Number(p.id)"
+                       :disabled="!p.enabled && Number(accForm.proxy_id)!==Number(p.id)"
+                       :label="(p.name || proxyEndpoint(p)) + ' · ' + proxyStatusText(p.status) + (p.enabled ? '' : ' · 已停用')"></el-option>
+          </el-select>
+          <div class="hint">每次执行必须占用已绑定且启用的代理租约；停用、不健康或并发占满都会拒绝或等待，禁止静默直连。</div>
+        </div>
+        <div class="full"><label class="form-label">凭证（可粘贴整段 Cookie 或 openid/access_token）</label>
+          <el-input v-model="accForm.cookie" type="textarea" :rows="3" :disabled="saving"
+                    placeholder="openid=xxx; access_token=xxx; acctype=qc; appid=1104307008"></el-input></div>
+        <div class="full hint" v-if="accForm.id">为保护凭证，编辑时不会回显已保存的 Cookie。留空表示保留原凭证；粘贴新登录态时必须同时包含 openid 与 access_token，否则不会提交。</div>
+        <div class="full row">
+          <el-button size="small" @click="probeRoles" :loading="probing" :disabled="saving">查询该登录态下的区服角色</el-button>
+          <span class="small muted" v-if="probeMsg">{{ probeMsg }}</span>
+        </div>
+      </div>
+      <div v-if="roles.length" style="margin-top:10px">
+        <el-table :data="roles" size="small" @row-click="pickRole" style="cursor:pointer">
+          <el-table-column prop="roleName" label="角色" min-width="120"></el-table-column>
+          <el-table-column prop="partition" label="区服" width="90"></el-table-column>
+          <el-table-column prop="level" label="等级" width="80"></el-table-column>
+          <el-table-column label="" width="70">
+            <template #default="s"><el-button size="small" text :disabled="saving" @click.stop="pickRole(s.row)">选择</el-button></template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="dlgAcc=false" :disabled="saving">取消</el-button>
+        <el-button type="primary" @click="saveAccount" :loading="saving">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 卡密：批量生成 ============ -->
+    <el-dialog v-model="dlgCardGen" title="批量生成卡密" width="460px">
+      <div class="form-grid">
+        <div class="fi"><label>数量</label><el-input-number v-model="cardGen.count" :min="1" :max="500" size="small"></el-input-number></div>
+        <div class="fi"><label>套餐天数</label><el-input-number v-model="cardGen.plan_days" :min="1" :max="3650" size="small"></el-input-number></div>
+        <div class="fi"><label>备注 / 渠道</label><el-input v-model="cardGen.note" size="small" placeholder="如：闲鱼 / 微信客户"></el-input></div>
+        <div class="fi"><label>卡密有效期(天)</label><el-input-number v-model="cardGen.valid_days" :min="0" :max="3650" size="small"></el-input-number></div>
+      </div>
+      <div class="hint">卡密有效期 0 表示长期有效；套餐天数决定绑定后自动签到的服务期。</div>
+      <template #footer>
+        <el-button @click="dlgCardGen=false">取消</el-button>
+        <el-button type="primary" :loading="cardGen.busy" @click="doCardGen">生成</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 卡密：生成结果 ============ -->
+    <el-dialog v-model="dlgCardOut" title="生成结果" width="520px">
+      <div class="small" style="margin-bottom:8px">
+        批次 <b>{{ cardOut.batch }}</b>，共 {{ cardOut.codes.length }} 条。卡密明文只在这里显示一次，请立刻复制或下载。
+      </div>
+      <el-input type="textarea" :rows="10" :model-value="cardOut.codes.join('\n')" readonly></el-input>
+      <template #footer>
+        <el-button @click="copyCodes">复制全部</el-button>
+        <el-button @click="downloadCodes">下载 txt</el-button>
+        <el-button type="primary" @click="dlgCardOut=false">完成</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ============ 卡密：扫码链接 ============ -->
+    <el-dialog v-model="dlgCardLink" title="生成扫码购买链接" width="520px">
+      <div class="row wrap" style="margin-bottom:10px">
+        <span class="small">链接有效期</span>
+        <el-input-number v-model="cardLink.days" :min="1" :max="365" size="small"></el-input-number>
+        <span class="small muted">天</span>
+        <el-button size="small" :loading="cardLink.busy" @click="makeCardLink">生成</el-button>
+      </div>
+      <el-input v-if="cardLink.url" v-model="cardLink.url" readonly size="small">
+        <template #append><el-button @click="copy(cardLink.url)">复制</el-button></template>
+      </el-input>
+      <div class="hint">把这条链接发给买家：打开后输卡密 → 选微信/QQ → 扫码 → 选角色 → 自动入库。链接带签名，改一个字符就打不开。</div>
+    </el-dialog>
+
+    <!-- ============ 扫码登录（一次性链接） ============ -->
+    <el-dialog v-model="dlgQr" title="扫码登录" width="620px" @closed="qrStop">
+      <div class="col">
+        <div class="row" style="align-items:center;gap:12px;margin-bottom:8px">
+          <span class="small muted">登录渠道</span>
+          <el-radio-group v-model="qr.platform" size="small" :disabled="qr.busy" @change="qrSwitch">
+            <el-radio-button label="qq">QQ 扫码</el-radio-button>
+            <el-radio-button label="wx">微信扫码</el-radio-button>
+          </el-radio-group>
+          <span class="small muted">{{ qr.platform === 'qq' ? '手机 QQ 扫一扫' : '微信扫一扫' }}</span>
+        </div>
+
+        <!-- QQ 直连模式：浏览器内嵌扫码页 -->
+        <template v-if="qr.mode === 'direct'">
+          <div class="qr-state" :class="qrStateClass" style="margin-bottom:8px">{{ qr.text || '在下方框里用手机扫码' }}</div>
+          <iframe v-if="qr.frameUrl" :src="qr.frameUrl" class="qr-frame" referrerpolicy="no-referrer"
+                  @load="qr.frameLoaded = true"></iframe>
+          <div class="hint" v-if="qr.frameUrl && !qr.frameLoaded" style="margin-top:6px">
+            扫码页加载中…若一直空白，说明当前网络打不开扫码服务，点「新标签打开」试试。
+          </div>
+          <div class="row wrap" style="margin-top:8px">
+            <el-button size="small" @click="qrMint" :loading="qr.busy">刷新二维码</el-button>
+            <el-button size="small" @click="qrOpenNew" v-if="qr.frameUrl">新标签打开</el-button>
+            <span class="small muted" v-if="qr.msg">{{ qr.msg }}</span>
+          </div>
+          <div class="hint" style="margin-top:8px">
+            用手机 QQ 扫码并确认登录，登录成功后账号会自动加入后台（同 openid 同角色不会重复建号）。
+            扫完若列表没变化，点右上角刷新。凭证加密存储，日志不记录 token。
+          </div>
+        </template>
+
+        <!-- 微信（后端代理出码） -->
+        <div v-else class="col">
+          <div v-if="!qr.token" class="col" style="align-items:center;gap:12px;padding:8px 0 4px">
+            <div class="qr-ph">正在获取登录二维码…</div>
+            <el-button type="primary" @click="qrMint" :loading="qr.busy">重新获取二维码</el-button>
+            <div class="hint">每条链接只能使用一次，10 分钟内有效，过期后重新生成即可。</div>
+          </div>
+
+          <template v-else>
+            <div class="qr-wrap">
+              <div id="qrbox" class="qr-box"></div>
+              <div class="qr-side">
+                <div class="qr-state" :class="qrStateClass">{{ qr.text || '等待扫码' }}</div>
+                <div class="small muted" v-if="qr.left>0">剩余 {{ qr.left }} 秒</div>
+                <div class="small muted" v-else-if="qr.token">链接已过期</div>
+                <div class="small" v-if="qr.msg" style="margin-top:6px">{{ qr.msg }}</div>
+              </div>
+            </div>
+
+            <el-input v-model="qr.url" readonly size="small">
+              <template #append><el-button @click="copy(qr.url)">复制</el-button></template>
+            </el-input>
+            <div class="row wrap">
+              <el-button size="small" @click="qrOpen">在新标签打开</el-button>
+              <el-button size="small" @click="qrMint" :loading="qr.busy">刷新二维码</el-button>
+              <el-button size="small" text @click="qrStop">停止轮询</el-button>
+            </div>
+
+            <div v-if="qr.roles.length" class="qr-roles">
+              <div class="small" style="margin-bottom:6px">这个登录态下有 {{ qr.roles.length }} 个角色，选一个加入后台：</div>
+              <div v-for="r in qr.roles" :key="r.roleId" class="qr-role" @click="qrChoose(r)">
+                <div class="qr-role-name">{{ r.roleName }}</div>
+                <div class="small muted">{{ r.partition }} 区 · Lv{{ r.level }} · roleId {{ r.roleId }}</div>
+              </div>
+            </div>
+
+            <div class="hint">用手机扫码完成登录，登录后这里会列出该账号下的区服角色，选一个加入后台。一条链接只建一个账号，用过的链接不能再用。凭证加密存储，日志不记录 token。</div>
+          </template>
+        </div>
+
+      </div>
+    </el-dialog>
+
+  </div>
+</div>
+<script src="/static/vendor/qrcode.min.js"></script>
+<script src="/static/app.js?v=20261217a"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+services:
+  huoying-checkin:
+    build: .
+    image: huoying-checkin:local
+    container_name: huoying-checkin
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      # 默认只监听宿主机回环地址；远程访问请用 SSH 隧道或自建 HTTPS 反向代理。
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    volumes:
+      - huoying_data:/app/data
+      - huoying_config:/app/config
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  huoying_data:
+  huoying_config:
